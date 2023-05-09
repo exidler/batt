@@ -13,6 +13,7 @@ var (
 	// mg is used to skip several loops when system woke up or before sleep
 	wg           = &sync.WaitGroup{}
 	loopInterval = time.Duration(20) * time.Second
+	lowerReached  = false
 )
 
 func infiniteLoop() {
@@ -90,7 +91,7 @@ func maintainLoopInner() bool {
 
 	printStatus(batteryCharge, lower, upper, isChargingEnabled, isPluggedIn, maintainedChargingInProgress)
 
-	if batteryCharge < lower && !isChargingEnabled {
+	if (batteryCharge < lower || lowerReached) && !isChargingEnabled {
 		logrus.Infof("battery charge %d%% is below %d%% (%d-%d) but charging is disabled, enabling charging",
 			batteryCharge,
 			lower,
@@ -103,6 +104,7 @@ func maintainLoopInner() bool {
 			return false
 		}
 		isChargingEnabled = true
+		lowerReached = true
 		maintainedChargingInProgress = true
 	}
 
@@ -117,6 +119,7 @@ func maintainLoopInner() bool {
 			return false
 		}
 		isChargingEnabled = false
+		lowerReached = false
 		maintainedChargingInProgress = false
 	}
 
