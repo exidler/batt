@@ -1,6 +1,8 @@
 package smc
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/charlie0129/gosmc"
@@ -8,41 +10,64 @@ import (
 )
 
 // Connection is a wrapper of gosmc.Connection.
-type Connection struct {
-	*gosmc.Connection
+type AppleSMC struct {
+	conn *gosmc.Connection
+
+	// capabilities is a map of SMC keys and their availability. Cached
+	// after Open() call to avoid unnecessary SMC reads.
+	capabilities map[string]bool
 }
 
 type MagsafeLedState int
+
 const (
-	LedOff MagsafeLedState = 1
-	LedGreen MagsafeLedState = 3
+	LedOff    MagsafeLedState = 1
+	LedGreen  MagsafeLedState = 3
 	LedOrange MagsafeLedState = 4
+	// LedErrorOnce - does not work on china clones
 	LedErrorOnce MagsafeLedState = 5
+	// LedErrorPerm - does not work on china clones
 	LedErrorPerm MagsafeLedState = 6
 )
 
 // New returns a new Connection.
-func New() *Connection {
-	return &Connection{
-		Connection: gosmc.New(),
+func New() *AppleSMC {
+	return &AppleSMC{
+		conn:         gosmc.New(),
+		capabilities: make(map[string]bool),
 	}
 }
 
 // Open opens the connection.
-func (c *Connection) Open() error {
-	return c.Connection.Open()
+func (c *AppleSMC) Open() error {
+	err := c.conn.Open()
+	if err != nil {
+		return err
+	}
+
+	for _, key := range allKeys {
+		c.capabilities[key] = c.test(key)
+	}
+
+	return nil
+}
+
+// test tells whether the key exists in SMC.
+func (c *AppleSMC) test(key string) bool {
+	v, err := c.Read(key)
+	return err == nil && len(v.Bytes) > 0
 }
 
 // Close closes the connection.
-func (c *Connection) Close() error {
-	return c.Connection.Close()
+func (c *AppleSMC) Close() error {
+	return c.conn.Close()
 }
 
 // Read reads a value from SMC.
-func (c *Connection) Read(key string) (gosmc.SMCVal, error) {
+func (c *AppleSMC) Read(key string) (gosmc.SMCVal, error) {
 	logrus.Tracef("trying to read %s", key)
 
-	v, err := c.Connection.Read(key)
+	v, err := c.conn.Read(key)
 	if err != nil {
 		return v, err
 	}
@@ -53,10 +78,10 @@ func (c *Connection) Read(key string) (gosmc.SMCVal, error) {
 }
 
 // Write writes a value to SMC.
-func (c *Connection) Write(key string, value []byte) error {
+func (c *AppleSMC) Write(key string, value []byte) error {
 	logrus.Tracef("trying to write %#v to %s", value, key)
 
-	err := c.Connection.Write(key, value)
+	err := c.conn.Write(key, value)
 	if err != nil {
 		return err
 	}
@@ -67,86 +92,153 @@ func (c *Connection) Write(key string, value []byte) error {
 }
 
 // IsChargingEnabled returns whether charging is enabled.
-func (c *Connection) IsChargingEnabled() (bool, error) {
+func (c *AppleSMC) IsChargingEnabled() (bool, error) {
 	logrus.Tracef("IsChargingEnabled called")
 
-	v, err := c.Read("CH0B")
+	// Pre-Tahoe firmware versions.
+	if c.capabilities[ChargingKey1] && c.capabilities[ChargingKey2] {
+		v, err := c.Read(ChargingKey1) // Key1 is enough, we can skip key2.
+		if err != nil {
+			return false, err
+		}
+
+		ret := len(v.Bytes) == 1 && v.Bytes[0] == 0x0
+		logrus.Tracef("IsChargingEnabled returned %t", ret)
+
+		return ret, nil
+	}
+
+	// Tahoe firmware versions.
+	v, err := c.Read(ChargingKey3)
 	if err != nil {
 		return false, err
 	}
 
-	ret := len(v.Bytes) == 1 && v.Bytes[0] == 0x0
+	ret := len(v.Bytes) == 4 && bytes.Equal(v.Bytes, []byte{0x00, 0x00, 0x00, 0x00})
 	logrus.Tracef("IsChargingEnabled returned %t", ret)
 
 	return ret, nil
 }
 
 // EnableCharging enables charging.
-func (c *Connection) EnableCharging() error {
+func (c *AppleSMC) EnableCharging() error {
 	logrus.Tracef("EnableCharging called")
 
-	// CHSC
-	err := c.Write("CH0B", []byte{0x0})
-	if err != nil {
-		return err
-	}
-
-	err = c.Write("CH0C", []byte{0x0})
-	if err != nil {
-		return err
+	// Pre-Tahoe firmware versions.
+	if c.capabilities[ChargingKey1] && c.capabilities[ChargingKey2] {
+		err := c.Write(ChargingKey1, []byte{0x0})
+		if err != nil {
+			return err
+		}
+		err = c.Write(ChargingKey2, []byte{0x0})
+		if err != nil {
+			return err
+		}
+	} else {
+		// Tahoe firmware versions.
+		err := c.Write(ChargingKey3, []byte{0x00, 0x00, 0x00, 0x00})
+		if err != nil {
+			return err
+		}
 	}
 
 	return c.EnableAdapter()
 }
 
 // DisableCharging disables charging.
-func (c *Connection) DisableCharging() error {
+func (c *AppleSMC) DisableCharging() error {
 	logrus.Tracef("DisableCharging called")
 
-	err := c.Write("CH0B", []byte{0x2})
-	if err != nil {
-		return err
+	// Pre-Tahoe firmware versions.
+	if c.capabilities[ChargingKey1] && c.capabilities[ChargingKey2] {
+		err := c.Write(ChargingKey1, []byte{0x2})
+		if err != nil {
+			return err
+		}
+		err = c.Write(ChargingKey2, []byte{0x2})
+		if err != nil {
+			return err
+		}
+		return nil
 	}
 
-	return c.Write("CH0C", []byte{0x2})
+	// Tahoe firmware versions.
+	return c.Write(ChargingKey3, []byte{0x01, 0x00, 0x00, 0x00})
 }
 
+var (
+	ErrNoAdapterCapability = errors.New("no adapter capability found")
+)
+
 // IsAdapterEnabled returns whether the adapter is plugged in.
-func (c *Connection) IsAdapterEnabled() (bool, error) {
+func (c *AppleSMC) IsAdapterEnabled() (bool, error) {
 	logrus.Tracef("IsAdapterEnabled called")
 
-	v, err := c.Read("CH0I")
+	var ret bool
+	var key string
+
+	switch {
+	case c.capabilities[AdapterKey1]:
+		key = AdapterKey1
+	case c.capabilities[AdapterKey2]:
+		key = AdapterKey2
+	case c.capabilities[AdapterKey3]: // Tahoe firmware versions.
+		key = AdapterKey3
+	default:
+		return false, ErrNoAdapterCapability
+	}
+
+	v, err := c.Read(key)
 	if err != nil {
 		return false, err
 	}
 
-	ret := len(v.Bytes) == 1 && v.Bytes[0] == 0x0
+	ret = len(v.Bytes) == 1 && v.Bytes[0] == 0x0
+
 	logrus.Tracef("IsAdapterEnabled returned %t", ret)
 
 	return ret, nil
 }
 
 // EnableAdapter enables the adapter.
-func (c *Connection) EnableAdapter() error {
+func (c *AppleSMC) EnableAdapter() error {
 	logrus.Tracef("EnableAdapter called")
 
-	return c.Write("CH0I", []byte{0x0})
+	switch {
+	case c.capabilities[AdapterKey1]:
+		return c.Write(AdapterKey1, []byte{0x0})
+	case c.capabilities[AdapterKey2]:
+		return c.Write(AdapterKey2, []byte{0x0})
+	case c.capabilities[AdapterKey3]: // Tahoe firmware versions.
+		return c.Write(AdapterKey3, []byte{0x0})
+	default:
+		return ErrNoAdapterCapability
+	}
 }
 
 // DisableAdapter disables the adapter.
-func (c *Connection) DisableAdapter() error {
+func (c *AppleSMC) DisableAdapter() error {
 	logrus.Tracef("DisableAdapter called")
 
-	return c.Write("CH0I", []byte{0x1})
+	switch {
+	case c.capabilities[AdapterKey1]:
+		return c.Write(AdapterKey1, []byte{0x1})
+	case c.capabilities[AdapterKey2]:
+		return c.Write(AdapterKey2, []byte{0x1})
+	case c.capabilities[AdapterKey3]: // Tahoe firmware versions.
+		return c.Write(AdapterKey3, []byte{0x8})
+	default:
+		return ErrNoAdapterCapability
+	}
 }
 
 // GetBatteryCharge returns the battery charge.
-func (c *Connection) GetBatteryCharge() (int, error) {
+func (c *AppleSMC) GetBatteryCharge() (int, error) {
 	logrus.Tracef("GetBatteryCharge called")
 
 	// BUIC (arm64)
 	// BBIF (intel)
-	v, err := c.Read("BUIC")
+	v, err := c.Read(BatteryChargeKey)
 	if err != nil {
 		return 0, err
 	}
@@ -159,10 +251,10 @@ func (c *Connection) GetBatteryCharge() (int, error) {
 }
 
 // IsPluggedIn returns whether the device is plugged in.
-func (c *Connection) IsPluggedIn() (bool, error) {
+func (c *AppleSMC) IsPluggedIn() (bool, error) {
 	logrus.Tracef("IsPluggedIn called")
 
-	v, err := c.Read("AC-W")
+	v, err := c.Read(ACPowerKey)
 	if err != nil {
 		return false, err
 	}
@@ -173,16 +265,16 @@ func (c *Connection) IsPluggedIn() (bool, error) {
 	return ret, nil
 }
 
-func (c *Connection) SetMagsafeLedState(state MagsafeLedState) error {
+func (c *AppleSMC) SetMagsafeLedState(state MagsafeLedState) error {
 	logrus.Tracef("SetMagsafeLedState(%v) called", state)
 
-	return c.Write("ACLC", []byte{byte(state)})
+	return c.Write(MagSafeLedKey, []byte{byte(state)})
 }
 
-func (c *Connection) GetMagsafeLedState() (MagsafeLedState, error) {
+func (c *AppleSMC) GetMagsafeLedState() (MagsafeLedState, error) {
 	logrus.Tracef("GetMagsafeLedState called")
 
-	v, err := c.Read("ACLC")
+	v, err := c.Read(MagSafeLedKey)
 	if err != nil || len(v.Bytes) != 1 {
 		return LedOrange, err
 	}
@@ -199,7 +291,7 @@ func (c *Connection) GetMagsafeLedState() (MagsafeLedState, error) {
 	return ret, nil
 }
 
-func (c *Connection) SetMagsafeCharging(charging bool) error {
+func (c *AppleSMC) SetMagsafeCharging(charging bool) error {
 	state := LedGreen
 	if charging {
 		state = LedOrange
@@ -207,8 +299,32 @@ func (c *Connection) SetMagsafeCharging(charging bool) error {
 	return c.SetMagsafeLedState(state)
 }
 
-func (c *Connection) IsMagsafeCharging() (bool, error) {
+func (c *AppleSMC) SetMagsafeBlinking() error {
+	return c.SetMagsafeLedState(LedErrorPerm)
+}
+
+func (c *AppleSMC) IsMagsafeCharging() (int, error) {
 	state, err := c.GetMagsafeLedState()
 
-	return state != LedGreen, err
+	ret := -1
+	if state == LedOrange {
+		ret = 1
+	} else if state == LedGreen {
+		ret = 0
+	}
+	return ret, err
+}
+
+func (c *AppleSMC) IsLidClosed() (bool, error) {
+	logrus.Tracef("IsLidClosed called")
+
+	v, err := c.Read(LidClosedState)
+	if err != nil {
+		return false, err
+	}
+
+	ret := len(v.Bytes) == 1 && v.Bytes[0] != 0
+	logrus.Tracef("IsLidClosed returned %t", ret)
+
+	return ret, nil
 }

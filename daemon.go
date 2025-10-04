@@ -18,7 +18,7 @@ import (
 )
 
 var (
-	smcConn        *smc.Connection
+	smcConn        *smc.AppleSMC
 	unixSocketPath = "/var/run/batt.sock"
 )
 
@@ -97,10 +97,14 @@ func runDaemon() {
 
 	go func() {
 		logrus.Infof("main loop starts")
-
 		infiniteLoop()
-
 		logrus.Errorf("main loop exited unexpectedly")
+	}()
+
+	go func() {
+		logrus.Infof("power manager loop starts")
+		powerManagerInfiniteLoop()
+		logrus.Errorf("power manager loop exited unexpectedly")
 	}()
 
 	// Handle common process-killing signals, so we can gracefully shut down:
@@ -115,6 +119,7 @@ func runDaemon() {
 		logrus.Errorf("failed to shutdown http server: %v", err)
 	}
 	cancel()
+	releasePowerManager()
 	err = smcConn.Close()
 	if err != nil {
 		logrus.Errorf("failed to close smc connection: %v", err)

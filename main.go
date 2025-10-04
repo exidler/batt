@@ -2,9 +2,8 @@ package main
 
 import (
 	"fmt"
-	"os"
-
 	"github.com/sirupsen/logrus"
+	"os"
 )
 
 func setupLogger() error {
@@ -16,6 +15,7 @@ func setupLogger() error {
 	logrus.SetFormatter(&logrus.TextFormatter{
 		TimestampFormat: "2006-01-02 15:04:05.000",
 		FullTimestamp:   true,
+		ForceColors:     true,
 	})
 
 	return nil

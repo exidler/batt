@@ -10,10 +10,10 @@ import (
 var (
 	maintainedChargingInProgress = false
 	maintainLoopLock             = &sync.Mutex{}
-	// mg is used to skip several loops when system woke up or before sleep
+	// wg is used to skip several loops when system woke up or before sleep
 	wg           = &sync.WaitGroup{}
-	loopInterval = time.Duration(20) * time.Second
-	lowerReached  = false
+	loopInterval = time.Duration(60) * time.Second
+	wantCharge   = false
 )
 
 func infiniteLoop() {
@@ -24,9 +24,6 @@ func infiniteLoop() {
 }
 
 func maintainLoop() bool {
-	maintainLoopLock.Lock()
-	defer maintainLoopLock.Unlock()
-
 	tsBeforeWait := time.Now()
 	wg.Wait()
 	tsAfterWait := time.Now()
@@ -42,6 +39,9 @@ func maintainLoopForced() bool {
 }
 
 func maintainLoopInner() bool {
+	maintainLoopLock.Lock()
+	defer maintainLoopLock.Unlock()
+
 	upper := config.Limit
 	delta := config.LowerLimitDelta
 	lower := upper - delta
@@ -91,12 +91,17 @@ func maintainLoopInner() bool {
 
 	printStatus(batteryCharge, lower, upper, isChargingEnabled, isPluggedIn, maintainedChargingInProgress)
 
-	if (batteryCharge < lower || lowerReached) && !isChargingEnabled {
-		logrus.Infof("battery charge %d%% is below %d%% (%d-%d) but charging is disabled, enabling charging",
+	if batteryCharge < lower || isChargingEnabled {
+		wantCharge = true
+	}
+
+	if wantCharge && !isChargingEnabled {
+		logrus.Infof("battery charge %d%%. Limits %d%% (%d-%d), wantCharge=%v. Charging is disabled, enabling charging",
 			batteryCharge,
 			lower,
 			upper,
 			delta,
+			wantCharge,
 		)
 		err = smcConn.EnableCharging()
 		if err != nil {
@@ -104,7 +109,6 @@ func maintainLoopInner() bool {
 			return false
 		}
 		isChargingEnabled = true
-		lowerReached = true
 		maintainedChargingInProgress = true
 	}
 
@@ -119,12 +123,11 @@ func maintainLoopInner() bool {
 			return false
 		}
 		isChargingEnabled = false
-		lowerReached = false
+		wantCharge = false
 		maintainedChargingInProgress = false
 	}
 
 	updateMagsafeLed(isChargingEnabled)
-
 	// batteryCharge >= upper - delta && batteryCharge < upper
 	// do nothing, keep as-is
 
@@ -136,18 +139,23 @@ func updateMagsafeLed(isChargingEnabled bool) {
 	if err != nil {
 		logrus.Errorf("IsMagsafeCharging failed: %v", err)
 	}
-	
-	if isChargingEnabled != ledCharging {
+
+	req := 0
+	if isChargingEnabled {
+		req = 1
+	}
+	if req != ledCharging {
 		smcConn.SetMagsafeCharging(isChargingEnabled)
 	}
 }
 
 func printStatus(batteryCharge int, lower int, upper int, isChargingEnabled bool, isPluggedIn bool, maintainedChargingInProgress bool) {
-	logrus.Debugf("batteryCharge=%d, lower=%d, upper=%d, chargingEnabled=%t, isPluggedIn=%t, maintainedChargingInProgress=%t",
+	logrus.Debugf("batt=%d, threshold=%d..%d, chargeEnabled=%t:%t, ac=%t, maintCharging=%t",
 		batteryCharge,
 		lower,
 		upper,
 		isChargingEnabled,
+		wantCharge,
 		isPluggedIn,
 		maintainedChargingInProgress,
 	)

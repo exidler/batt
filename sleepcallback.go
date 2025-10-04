@@ -14,13 +14,9 @@ import (
 )
 
 var (
-	preSleepLoopDelaySeconds  = 300
-	postSleepLoopDelaySeconds = 120
+	preSleepLoopDelaySeconds  = 120
+	postSleepLoopDelaySeconds = 300
 )
-
-func disableLidSleep(disable bool) {
-	C._disableLidSleep(C.bool(disable))
-}
 
 //export canSystemSleepCallback
 func canSystemSleepCallback() {
@@ -41,7 +37,7 @@ func canSystemSleepCallback() {
 		return
 	}
 
-	maintainLoop()
+	maintainLoopForced()
 
 	if maintainedChargingInProgress {
 		logrus.Debugln("idle sleep is about to kick in, but maintained charging is in progress, deny idle sleep")
@@ -63,6 +59,8 @@ func systemWillSleepCallback() {
 	   kIOReturnSuccess, however the system WILL still go to sleep.
 	*/
 	logrus.Traceln("received kIOMessageSystemWillSleep notification")
+
+	pmInDeepSleep = true
 
 	if !config.DisableChargingPreSleep {
 		logrus.Debugln("system is going to sleep, but DisableChargingPreSleep is disabled, nothing to do")
@@ -94,6 +92,11 @@ func systemWillSleepCallback() {
 			logrus.Errorf("DisableCharging failed: %v", err)
 			return
 		}
+		if wantCharge {
+			_ = smcConn.SetMagsafeBlinking()
+		} else {
+			_ = smcConn.SetMagsafeCharging(false)
+		}
 	} else {
 		logrus.Debugln("system is going to sleep, no maintained charging is in progress, nothing to do")
 	}
@@ -112,6 +115,8 @@ func systemHasPoweredOnCallback() {
 	// System has finished waking up...
 	logrus.Traceln("received kIOMessageSystemHasPoweredOn notification")
 
+	pmInDeepSleep = false
+
 	if config.Limit < 100 {
 		logrus.Debugf("system has finished waking up, delaying next loop by %d seconds", postSleepLoopDelaySeconds)
 		wg.Add(1)
@@ -121,6 +126,8 @@ func systemHasPoweredOnCallback() {
 			sleep(postSleepLoopDelaySeconds)
 			wg.Done()
 		}()
+
+		maintainLoopForced()
 	}
 }
 

@@ -10,8 +10,10 @@
 
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <IOKit/ps/IOPowerSources.h>
 
 #include "hook.h"
+#include "pw-manager.h"
 
 io_connect_t root_port; // a reference to the Root Power Domain IOService
 long gMessageArgument;
@@ -83,35 +85,50 @@ void sleepCallBack(void* refCon, io_service_t service, natural_t messageType, vo
     }
 }
 
-// ClamShellSleep code from https://github.com/x74353/CDMManager-Sample
-// thanks to William Gustafson (https://github.com/x74353)
-static IOReturn RootDomain_SetDisableClamShellSleep (io_connect_t root_domain, bool disable)
-{
-    uint32_t num_outputs = 0;
-    uint32_t input_count = 1;
-    uint64_t input[input_count];
-    input[0] = (uint64_t) { disable ? 1 : 0 };
-    return IOConnectCallScalarMethod(root_domain, kPMSetClamshellSleepState, input, input_count, NULL, &num_outputs);
+
+static void onLidMessage(void *refcon, io_service_t service, uint32_t messageType, void *messageArgument) {
+//    if (messageType == kIOPMMessageClamshellStateChange) {
+    //    printf("lid msg %08x with arg %08x\n", messageType, (uint32_t)messageArgument);
+        //const int isClamshellClosed = ((int) messageArgument & kClamshellStateBit);
+    //}
+
+    pmNotificationCallback(0, messageType, messageArgument);
 }
 
-bool _disableLidSleep(bool disable)
-{
-    io_connect_t connection = IO_OBJECT_NULL;
-    io_service_t pmRootDomain = IOServiceGetMatchingService(kIOMasterPortDefault, IOServiceMatching("IOPMrootDomain"));
-    IOServiceOpen (pmRootDomain, current_task(), 0, &connection);
-    if (connection == IO_OBJECT_NULL) return false;
-    bool ok = RootDomain_SetDisableClamShellSleep(connection, disable) == KERN_SUCCESS;
-    IOServiceClose(connection);
-    return ok;
+static void onPSNotification(void* context) {
+    //printf("ps notification\n");
+    pmNotificationCallback(1, 0, 0);
 }
 
+
+static io_object_t notification;
+bool prepareIO() {
+    IONotificationPortRef notifyPort = IONotificationPortCreate(kIOMainPortDefault); //kIOMasterPortDefault);
+    CFRunLoopAddSource(
+            CFRunLoopGetCurrent(),
+            IONotificationPortGetRunLoopSource(notifyPort),
+            kCFRunLoopCommonModes);
+    io_service_t pmRootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"));
+    if (!pmRootDomain) return false;
+    kern_return_t kr = IOServiceAddInterestNotification(
+            notifyPort, pmRootDomain, kIOGeneralInterest, onLidMessage, NULL, &notification
+            );
+    IOObjectRelease(pmRootDomain);
+
+    CFRunLoopAddSource(CFRunLoopGetCurrent(),
+            IOPSCreateLimitedPowerNotification(onPSNotification, NULL),
+            //IOPSNotificationCreateRunLoopSource(onPSNotification, NULL),
+            kCFRunLoopCommonModes);
+
+    return kr == KERN_SUCCESS;
+}
+
+// notification port allocated by IORegisterForSystemPower
+static IONotificationPortRef notifyPortRef;
+// notifier object, used to deregister later
+static io_object_t notifierObject;
 int ListenNotifications()
 {
-    // notification port allocated by IORegisterForSystemPower
-    IONotificationPortRef notifyPortRef;
-
-    // notifier object, used to deregister later
-    io_object_t notifierObject;
     // this parameter is passed to the callback
     void* refCon;
 
@@ -122,6 +139,10 @@ int ListenNotifications()
         return 1;
     }
 
+    if (!prepareIO()) {
+        printf("prepareIO() fail\n");
+    }
+
     // add the notification port to the application runloop
     CFRunLoopAddSource(CFRunLoopGetCurrent(),
         IONotificationPortGetRunLoopSource(notifyPortRef), kCFRunLoopCommonModes);
@@ -130,5 +151,33 @@ int ListenNotifications()
     CFRunLoopRun();
 
     // Not reached, CFRunLoopRun doesn't return in this case.
+    return 0;
+}
+
+int StopListeningNotifications()
+{
+    if (notifyPortRef) {
+        // remove the sleep notification port from the application runloop
+        CFRunLoopRemoveSource(CFRunLoopGetCurrent(),
+           IONotificationPortGetRunLoopSource(notifyPortRef),
+           kCFRunLoopCommonModes);
+
+        // deregister for system sleep notifications
+        IODeregisterForSystemPower(&notifierObject);
+    }
+
+    if (root_port) {
+        // IORegisterForSystemPower implicitly opens the Root Power Domain IOService
+        // so we close it here
+        IOServiceClose(root_port);
+        root_port = 0;
+    }
+
+    if (notifyPortRef) {
+        // destroy the notification port allocated by IORegisterForSystemPower
+        IONotificationPortDestroy(notifyPortRef);
+        notifyPortRef = NULL;
+    }
+
     return 0;
 }
