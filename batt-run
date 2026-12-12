@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+
+make && sudo ./bin/batt -l debug daemon
+

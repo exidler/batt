@@ -1,0 +1,22 @@
+#!/usr/bin/env sh
+
+set +x
+set +e
+
+case "$1" in
+	start*)
+		sudo cp ./bin/batt /usr/local/bin
+		sudo launchctl enable system/cc.chlc.batt 
+		sudo launchctl load /Library/LaunchDaemons/cc.chlc.batt.plist
+		sleep 3
+		;;
+
+	stop*)
+		sudo launchctl disable system/cc.chlc.batt 
+		sudo launchctl unload /Library/LaunchDaemons/cc.chlc.batt.plist
+		;;
+esac
+
+
+tail -10 /tmp/batt.log
+
