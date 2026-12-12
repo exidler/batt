@@ -430,13 +430,16 @@ func NewStatusCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to get battery info: %v", err)
 			}
+
 			var bat battery.Battery
 			err = json.Unmarshal([]byte(ret), &bat)
 			if err != nil {
 				return fmt.Errorf("failed to unmarshal battery info: %v", err)
 			}
-			state := "UNKNOWN"
-			switch bat.State {
+			state := "UNKNOWN:" + bat.State.Raw.String()
+			switch bat.State.Raw {
+			case battery.Idle:
+				state = "idle"
 			case battery.Charging:
 				state = "charging"
 			case battery.Discharging:

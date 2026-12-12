@@ -209,7 +209,7 @@ func getBatteryInfo(c *gin.Context) {
 	}
 
 	bat := batteries[0] // All Apple Silicon MacBooks only have one battery. No need to support more.
-	if bat.State == battery.Discharging {
+	if bat.State.Raw == battery.Discharging {
 		bat.ChargeRate = -bat.ChargeRate
 	}
 
